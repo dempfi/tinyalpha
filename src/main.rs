@@ -3,10 +3,15 @@ use clap::{Parser, ValueEnum};
 use image::{
     DynamicImage, GenericImageView, GrayImage, ImageBuffer, Luma, Rgba, RgbaImage, imageops,
 };
-use std::{collections::HashMap, fs::File, io::Write, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 #[derive(Parser, Debug)]
-#[command(name = "alpha", version, about = "Tiny PNG → Alpha (.mtt) converter")]
+#[command(name = "alpha", version, about = "Tiny PNG → Alpha (.a4) converter")]
 struct Cli {
     /// Input PNG file
     #[arg(long = "input", short = 'i')]
@@ -14,7 +19,7 @@ struct Cli {
     /// Output kind (alpha-only or palette+alpha)
     #[arg(long = "kind", short = 'k', value_enum)]
     kind: Option<Kind>,
-    /// Output .mtt file
+    /// Output file (will end with .a4 unless already provided)
     #[arg(short, long)]
     output: PathBuf,
 }
@@ -48,6 +53,22 @@ fn write_header(buf: &mut Vec<u8>, w: u32, h: u32, kind: Kind) -> Result<()> {
 #[inline]
 fn alpha8_to4(v: u8) -> u8 {
     ((v as u16 * 15 + 127) / 255) as u8
+}
+
+/* ---------- ensure .a4 output ---------- */
+
+fn ensure_a4_suffix(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("a4"))
+        .unwrap_or(false)
+    {
+        path.to_path_buf()
+    } else {
+        let mut os = path.as_os_str().to_owned();
+        os.push(".a4");
+        PathBuf::from(os)
+    }
 }
 
 /* ---------- PALETTE utils (compact) ---------- */
@@ -114,14 +135,6 @@ fn nearest_idx(r: u8, g: u8, b: u8, pal: &[u16; 16]) -> (u8, u32) {
 }
 
 /* ---------- ALPHA pipeline (ordered & minimal) ---------- */
-/*
-Order:
-1) Read → RGBA
-2) Flatten over black (overlay onto black)
-3) Convert to grayscale
-4) Tight-trim non-black
-5) Quantize A8→A4 and pack 2px/byte
-*/
 
 fn flatten_over_black_to_gray(rgba: &RgbaImage) -> GrayImage {
     let (w, h) = (rgba.width(), rgba.height());
@@ -245,7 +258,9 @@ fn main() -> Result<()> {
     write_header(&mut filebuf, w, h, kind)?;
     filebuf.extend_from_slice(&body);
 
-    let mut f = File::create(&cli.output)?;
+    // ensure .a4 suffix unless already present
+    let out_path = ensure_a4_suffix(&cli.output);
+    let mut f = File::create(&out_path)?;
     f.write_all(&filebuf)?;
 
     let tag = match kind {
@@ -254,7 +269,8 @@ fn main() -> Result<()> {
     };
     let palette_bytes = if matches!(kind, Kind::Palette) { 32 } else { 0 };
     eprintln!(
-        "[done] wrote {} bytes: {}x{} {}, header=3, body={}{}",
+        "[done] wrote {} ({} bytes): {}x{} {}, header=3, body={}{}",
+        out_path.display(),
         filebuf.len(),
         w,
         h,
